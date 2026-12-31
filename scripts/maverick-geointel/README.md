@@ -15,10 +15,11 @@ The legacy CC API is not used. CC's ccREL RDF registry is discoverable and
 normalized into candidate canonical license URLs. Rights for individual assets
 must be separately established: a registry match, a provider being open, or
 HTTP 200 is not evidence that an individual asset can be redistributed.
-The conservative derivative gate recognizes reviewed CC0 and CC BY 4.0 with
-provenance, blocks NC/ND, routes SA, older/ported and custom terms for review,
-and quarantines missing licenses. Do not set reviewed=true until the specific
-asset rights, attribution and additional terms have actually been verified.
+The license classifier is advisory: CC0 and CC BY 4.0 require independent
+rights approval, NC/ND are blocked, SA and historical or custom terms require
+review, and absent licenses are quarantined. A caller-provided `reviewed`
+field must never authorize processing. Real or unverified derivatives are
+disabled until a separate authenticated approval and execution gate is verified.
 Provider-specific public-domain or open-data terms are not automatically
 recognized as CC0. Treat provider strings including Wikimedia HTML as untrusted
 metadata; never render as raw HTML. No image/music downloads from media catalogs.
@@ -52,7 +53,10 @@ Grid comparison accepts north-to-south row-major WGS84 aligned categorical
 grids with identical extent, dimensions and classification ID. A null
 cell is unknown. It emits GeoJSON polygons, KML, coverage, counts and approximate
 spherical area-weighted transition estimates. Inputs need dates, sources,
-and asset-level licensing review; synthetic fixtures require --synthetic.
+and asset-level licensing review. In this candidate, only the exact bundled
+synthetic fixture pair is accepted with --synthetic. Arbitrary inputs are
+rejected even if labeled synthetic or reviewed. This is a temporary safety
+restriction, not a verified independent policy/execution gate.
 A real production workflow must first create calibrated, cloud-masked,
 spatially aligned classified rasters using an approved preprocessing pipeline.
 There is no inference that imagery age alone constitutes a physical change.

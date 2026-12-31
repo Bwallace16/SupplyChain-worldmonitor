@@ -1,21 +1,22 @@
 // Conservative licensing and spatial change analysis. Inputs are already aligned,
 // classified WGS84 grids, not raw satellite imagery. Null means unknown/no-data.
 import { validateAOI } from './providers.mjs';
+import { isDeepStrictEqual } from 'node:util';
 
-export function licensePolicy(uri, { creator, source, attribution, reviewed = false } = {}) {
+export function licensePolicy(uri, { creator, source, attribution } = {}) {
   // Exact canonical CC URLs only. Ported/older versions and provider-specific terms
   // are intentionally routed to human review instead of being silently upgraded.
   const result = (decision, reason) => ({ decision, reason, license:uri ?? null, creator:creator ?? null, source:source ?? null, attribution:attribution ?? null });
   if (typeof uri !== 'string') return result('quarantine','Missing license');
   const normalized=uri.replace(/^http:/,'https:').replace(/\/$/,'');
-  if (normalized==='https://creativecommons.org/publicdomain/zero/1.0') return reviewed && source ? result('allow','Reviewed CC0 provenance') : result('review','Verify provenance');
+  if (normalized==='https://creativecommons.org/publicdomain/zero/1.0') return result('review','Independent asset-rights approval required');
   if (normalized==='https://creativecommons.org/publicdomain/mark/1.0') return result('review','Public domain mark is not a grant');
   const match=/^https:\/\/creativecommons\.org\/licenses\/(by|by-sa|by-nd|by-nc|by-nc-sa|by-nc-nd)\/4\.0$/.exec(normalized);
   if(!match) return result('review','Noncanonical, historical or provider-specific terms');
   if(match[1].includes('-nc')) return result('block','Noncommercial restriction');
   if(match[1].includes('-nd')) return result('block','Adaptation restriction');
   if(match[1].includes('-sa')) return result('review','Share-alike compatibility requires review');
-  return reviewed && creator && source && attribution ? result('allow','Reviewed CC BY attribution') : result('review','Missing review or attribution details');
+  return result('review','Independent asset-rights approval and attribution required');
 }
 export function bboxFromGeoJSON(data) {
   let west=Infinity,south=Infinity,east=-Infinity,north=-Infinity,count=0;
@@ -65,13 +66,18 @@ function validateGrid(grid) {
   if(!/^\d{4}-\d{2}-\d{2}$/.test(grid.date)||!Number.isFinite(Date.parse(grid.date))||new Date(grid.date).toISOString().slice(0,10)!==grid.date)throw Error('Invalid observation date');
   if(typeof grid.classification!=='string'||!grid.classification||typeof grid.source!=='string'||!grid.source)throw Error('Classification and source provenance required');
 }
+// Only the shipped, known synthetic example pair is authorized in this phase.
+// These private literals pin the full fixture content, including provenance.
+// Caller-provided synthetic/reviewed markers are not proof of authorization.
+const approvedSyntheticBefore = {"synthetic":true,"source":"Synthetic example - not satellite observations","classification":"example-water-land-v1","date":"2020-06-01","crs":"EPSG:4326","bbox":[-81.1,35.08,-81.02,35.15],"width":3,"height":2,"values":[1,1,0,1,0,null]};
+const approvedSyntheticAfter = {"synthetic":true,"source":"Synthetic example - not satellite observations","classification":"example-water-land-v1","date":"2024-06-01","crs":"EPSG:4326","bbox":[-81.1,35.08,-81.02,35.15],"width":3,"height":2,"values":[1,0,0,1,1,0]};
+
 export function compareGrids(before,after,{allowSynthetic=false}={}) {
   validateGrid(before);validateGrid(after);
   if(before.date>=after.date||before.width!==after.width||before.height!==after.height||before.classification!==after.classification||before.bbox.some((v,i)=>v!==after.bbox[i]))throw Error('Grids must be temporally ordered, aligned and use the same classification');
-  const synthetic=before.synthetic===true&&after.synthetic===true;
-  if((before.synthetic===true||after.synthetic===true)&&(!synthetic||!allowSynthetic))throw Error('Synthetic grids require explicit opt-in on both inputs');
-  const permissions=[before,after].map(g=>licensePolicy(g.license,g));
-  if(!synthetic&&permissions.some(p=>p.decision!=='allow'))throw Error('Input licensing requires approval before derivative generation');
+  if(allowSynthetic!==true||!isDeepStrictEqual(before,approvedSyntheticBefore)||!isDeepStrictEqual(after,approvedSyntheticAfter))throw Error('Only the pinned synthetic fixture pair is authorized; real or unverified data require an independent policy gate');
+  const synthetic=true;
+  const permissions=[before,after].map(g=>({decision:'synthetic-only',reason:'Pinned test fixture; not asset-rights approval',source:g.source}));
   const [w,s,e,n]=before.bbox; const dx=(e-w)/before.width,dy=(n-s)/before.height;
   let known=0,unknown=0,changed=0,knownArea=0,changedArea=0;const transitions=new Map(),features=[];
   for(let row=0;row<before.height;row++)for(let col=0;col<before.width;col++){
