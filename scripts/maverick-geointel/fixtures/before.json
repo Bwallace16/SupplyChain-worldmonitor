@@ -1,0 +1,11 @@
+{
+  "synthetic": true,
+  "source": "Synthetic example - not satellite observations",
+  "classification": "example-water-land-v1",
+  "date": "2020-06-01",
+  "crs": "EPSG:4326",
+  "bbox": [-81.1, 35.08, -81.02, 35.15],
+  "width": 3,
+  "height": 2,
+  "values": [1, 1, 0, 1, 0, null]
+}
