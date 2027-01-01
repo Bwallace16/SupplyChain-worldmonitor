@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {mkdtempSync,writeFileSync,existsSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {PROVIDERS,requestFor,parseResponse,discover,validateAOI} from '../scripts/maverick-geointel/providers.mjs';
 import {licensePolicy,bboxFromGeoJSON,bboxFromKML,compareGrids,toKML} from '../scripts/maverick-geointel/analysis.mjs';
 const fixtures={
@@ -38,7 +43,8 @@ test('HTTP failure, invalid JSON and response caps',async()=>{
 });
 const license='https://creativecommons.org/licenses/by/4.0/',attribution={creator:'Synthetic',source:'https://example.test/source',attribution:'source credit',reviewed:true};
 test('licenses are conservative, historical/ported not upgraded',()=>{
- assert.equal(licensePolicy(license,attribution).decision,'allow');
+ assert.equal(licensePolicy(license,attribution).decision,'review');
+ assert.equal(licensePolicy('https://creativecommons.org/publicdomain/zero/1.0/',attribution).decision,'review');
  assert.equal(licensePolicy(license,{}).decision,'review');
  assert.equal(licensePolicy(null).decision,'quarantine');
  for(const l of ['by-nc','by-nd','by-nc-sa','by-nc-nd'])assert.equal(licensePolicy('https://creativecommons.org/licenses/'+l+'/4.0/',attribution).decision,'block');
@@ -51,19 +57,37 @@ test('KML and GeoJSON AOIs; no entity resolution',()=>{
  assert.deepEqual(bboxFromGeoJSON({type:'Polygon',coordinates:[[[-81,35],[-80,36],[-81,35]]]}),[-81,35,-80,36]);
  assert.throws(()=>bboxFromKML('<!DOCTYPE kml><kml/>'));assert.throws(()=>bboxFromGeoJSON({type:'LineString',coordinates:[[179,0],[-179,1]]}));
 });
-const base={bbox:[-81,35,-80,36],width:2,height:2,crs:'EPSG:4326',classification:'water-land-v1',license,...attribution};
-const before={...base,date:'2020-01-01',values:[1,1,0,null]};
-const after={...base,date:'2024-01-01',values:[1,0,1,0]};
-test('grid change mapping excludes unknowns, records transitions, creates valid closed polygons',()=>{
- const c=compareGrids(before,after);assert.equal(c.summary.changedCells,2);assert.equal(c.summary.knownCells,3);assert.equal(c.summary.unknownCells,1);assert.equal(c.summary.changedFraction,2/3);assert.equal(c.summary.coverage,0.75);assert.equal(c.features.length,2);assert.equal(c.summary.transitions.length,2);assert.ok(c.summary.changedAreaM2>0);
- for(const f of c.features)assert.deepEqual(f.geometry.coordinates[0][0],f.geometry.coordinates[0].at(-1));
- assert.match(toKML(c),/<Placemark>/);assert.match(toKML(c),/source credit/);
+const before=JSON.parse(readFileSync(new URL('../scripts/maverick-geointel/fixtures/before.json',import.meta.url),'utf8'));
+const after=JSON.parse(readFileSync(new URL('../scripts/maverick-geointel/fixtures/after.json',import.meta.url),'utf8'));
+const synthetic={allowSynthetic:true};
+test('pinned synthetic grid excludes unknowns and labels all outputs',()=>{
+ const c=compareGrids(before,after,synthetic);
+ assert.equal(c.summary.changedCells,2);assert.equal(c.summary.knownCells,5);assert.equal(c.summary.unknownCells,1);assert.equal(c.summary.changedFraction,2/5);assert.equal(c.features.length,2);assert.equal(c.summary.transitions.length,2);assert.ok(c.summary.changedAreaM2>0);
+ assert.equal(c.summary.synthetic,true);assert.ok(c.summary.permissions.every(p=>p.decision==='synthetic-only'));
+ for(const f of c.features){assert.equal(f.properties.synthetic,true);assert.deepEqual(f.geometry.coordinates[0][0],f.geometry.coordinates[0].at(-1));}
+ assert.match(toKML(c),/SYNTHETIC change assessment/);
 });
-test('grid mismatches, missing rights and synthetic opt-in',()=>{
- assert.throws(()=>compareGrids(before,{...after,bbox:[-82,35,-80,36]}));
- assert.throws(()=>compareGrids(before,{...after,license:null}));
- assert.throws(()=>compareGrids({...before,synthetic:true},{...after,synthetic:true}));
- assert.equal(compareGrids({...before,synthetic:true},{...after,synthetic:true},{allowSynthetic:true}).summary.synthetic,true);
+test('grid mismatches, missing opt-in and mixed fixtures fail closed',()=>{
+ assert.throws(()=>compareGrids(before,{...after,bbox:[-82,35,-80,36]},synthetic));
+ assert.throws(()=>compareGrids(before,after));
+ assert.throws(()=>compareGrids(before,{...after,synthetic:false},synthetic));
+});
+test('caller-supplied license approval and synthetic flag cannot authorize other content',()=>{
+ const realBefore={...before,...attribution,synthetic:false,license};
+ const realAfter={...after,...attribution,synthetic:false,license};
+ assert.throws(()=>compareGrids(realBefore,realAfter),/Only the pinned synthetic fixture/);
+ assert.throws(()=>compareGrids(realBefore,realAfter,synthetic),/Only the pinned synthetic fixture/);
+ assert.throws(()=>compareGrids({...realBefore,synthetic:true},{...realAfter,synthetic:true},synthetic),/Only the pinned synthetic fixture/);
+ assert.throws(()=>compareGrids({...before,values:[0,0,0,0,0,null]},after,synthetic),/Only the pinned synthetic fixture/);
+});
+test('CLI rejects forged fixture and leaves no output files',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'maverick-synthetic-'));
+ try {
+  const a=join(dir,'before.json'),b=join(dir,'after.json'),output=join(dir,'change.geojson'),kml=join(dir,'change.kml');
+  writeFileSync(a,JSON.stringify({...before,source:'Unverified input'}));writeFileSync(b,JSON.stringify(after));
+  const r=spawnSync(process.execPath,['scripts/maverick-geointel/cli.mjs','compare','--before',a,'--after',b,'--synthetic','--output',output,'--kml',kml],{encoding:'utf8'});
+  assert.equal(r.status,2);assert.match(r.stderr,/Only the pinned synthetic fixture/);assert.equal(existsSync(output),false);assert.equal(existsSync(kml),false);
+ } finally {rmSync(dir,{recursive:true,force:true});}
 });
 test('GIBS snapshots use explicit time and validate actual JPEG bytes',async()=>{
  const {gibsSnapshotRequest,fetchGibsSnapshot}=await import('../scripts/maverick-geointel/providers.mjs');
